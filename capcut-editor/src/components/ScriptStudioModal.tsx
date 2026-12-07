@@ -355,6 +355,9 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
         const sorted = [...vRes.voices].sort((a, b) => {
           if (a.id === DEFAULT_VOICE_ID) return -1;
           if (b.id === DEFAULT_VOICE_ID) return 1;
+          const aStar = a.name.startsWith('⭐') ? 0 : 1;
+          const bStar = b.name.startsWith('⭐') ? 0 : 1;
+          if (aStar !== bStar) return aStar - bStar;
           return a.name.localeCompare(b.name);
         });
         setVoices(sorted);

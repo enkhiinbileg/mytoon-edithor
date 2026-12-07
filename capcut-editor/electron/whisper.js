@@ -7,6 +7,7 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const ff = require('./ffmpeg');
+const bundledKeys = require('./bundled-keys');
 const { planRecognitionChunks, stitchRecognitionChunks } = require('./whisper-chunks');
 const { recognizeWithRecovery } = require('./recognition-quality');
 
@@ -41,6 +42,7 @@ function getGroqKeys() {
       } catch {}
     }
   }
+  keys.push(...bundledKeys.getBundledGroqKeys());
   return Array.from(new Set(keys));
 }
 

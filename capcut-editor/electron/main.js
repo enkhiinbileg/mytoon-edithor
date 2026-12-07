@@ -223,6 +223,7 @@ app.whenReady().then(() => {
     }
   });
 
+  try { settings.readPublic(); } catch {}
   createWindow();
 
   app.on('activate', () => {

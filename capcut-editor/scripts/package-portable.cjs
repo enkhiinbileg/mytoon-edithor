@@ -47,7 +47,19 @@ const appDir = path.join(output,'resources','app');
     fs.copyFileSync(path.join(root, 'capcut_auto_captions.json'), path.join(appDir, 'capcut_auto_captions.json'));
     fs.copyFileSync(path.join(root, 'capcut_auto_captions.json'), path.join(output, 'resources', 'capcut_auto_captions.json'));
   }
-  if (fs.existsSync(path.join(root, 'groq_key.txt'))) {
+  const hasBundledKeys = fs.existsSync(path.join(output, 'resources', 'bundled-keys.dat'));
+  if (hasBundledKeys) {
+    for (const staleKeyFile of [
+      path.join(output, 'groq_key.txt'),
+      path.join(output, 'gemini_key.txt'),
+      path.join(appDir, 'groq_key.txt'),
+      path.join(appDir, 'electron', 'groq_key.txt'),
+      path.join(appDir, 'gemini_key.txt'),
+      path.join(appDir, 'electron', 'gemini_key.txt')
+    ]) {
+      try { if (fs.existsSync(staleKeyFile)) fs.unlinkSync(staleKeyFile); } catch {}
+    }
+  } else if (fs.existsSync(path.join(root, 'groq_key.txt'))) {
     fs.copyFileSync(path.join(root, 'groq_key.txt'), path.join(appDir, 'groq_key.txt'));
   }
   fs.writeFileSync(path.join(appDir,'package.json'),JSON.stringify({name:'capcut-editor',productName:'Cutline',version:'0.2.0',main:'electron/main.js'},null,2));

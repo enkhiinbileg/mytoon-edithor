@@ -10,7 +10,8 @@
     "dev:electron": "electron . --dev",
     "build": "vite build",
     "start": "npm run build && electron .",
-    "package:portable": "npm run build && node scripts/package-portable.cjs"
+    "package:portable": "npm run build && node scripts/package-portable.cjs",
+    "package:installer": "npm run build && node scripts/package-installer.cjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.116.0",

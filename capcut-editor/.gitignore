@@ -1,7 +1,9 @@
 node_modules/
 .venv-safe-recap/
+.venv-safe-build/
 __pycache__/
 *.pyc
+*.dat
 dist/
 release/
 .test-output/

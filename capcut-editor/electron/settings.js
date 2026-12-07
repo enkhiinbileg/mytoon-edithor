@@ -2,6 +2,7 @@
 const { app, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const bundledKeys = require('./bundled-keys');
 
 /**
  * Local settings store for API credentials.
@@ -12,6 +13,7 @@ const path = require('node:path');
  */
 
 let cache = null;
+let seededFromBundle = false;
 
 function file() {
   return path.join(app.getPath('userData'), 'settings.json');
@@ -22,6 +24,16 @@ function read() {
     cache = JSON.parse(fs.readFileSync(file(), 'utf8'));
   } catch {
     if (!cache) cache = {};
+  }
+  if (!seededFromBundle && app?.isReady?.()) {
+    seededFromBundle = true;
+    bundledKeys.seedSettingsFromBundle({
+      settingsObj: cache,
+      write,
+      encrypt,
+      decrypt,
+      maskKey
+    });
   }
   return cache;
 }
@@ -167,7 +179,7 @@ function getKeyPoolDecrypted() {
       status: 'ready'
     }];
   }
-  return pool
+  const active = pool
     .filter((item) => item.enabled !== false)
     .map((item) => ({
       id: item.id,
@@ -179,6 +191,23 @@ function getKeyPoolDecrypted() {
       status: item.status || 'ready'
     }))
     .filter((item) => Boolean(item.apiKey));
+  if (active.length === 0 && pool.length === 0) {
+    const b = bundledKeys.loadBundledKeys();
+    if (b && Array.isArray(b.elevenLabsKeyPool) && b.elevenLabsKeyPool.length > 0) {
+      return b.elevenLabsKeyPool
+        .filter((it) => it && it.enabled !== false && it.apiKey)
+        .map((it, idx) => ({
+          id: it.id || `key_bundle_${idx + 1}`,
+          label: it.label || `Түлхүүр #${idx + 1}`,
+          apiKey: String(it.apiKey).trim(),
+          maskedKey: maskKey(String(it.apiKey).trim()),
+          enabled: true,
+          quota: it.quota || null,
+          status: it.status || 'ready'
+        }));
+    }
+  }
+  return active;
 }
 
 function addKeyToPool(plainKey, label, quotaInfo = null) {
@@ -269,10 +298,13 @@ function update(patch) {
 function secret(name) {
   const dec = decrypt(read()[name]);
   if (!dec && name === 'groqApiKey') {
-    return getGroqFileKey();
+    return getGroqFileKey() || bundledKeys.getBundledSecret('groqApiKey');
   }
   if (!dec && name === 'geminiApiKey') {
-    return getGeminiFileKey();
+    return getGeminiFileKey() || bundledKeys.getBundledSecret('geminiApiKey');
+  }
+  if (!dec) {
+    return bundledKeys.getBundledSecret(name);
   }
   return dec;
 }

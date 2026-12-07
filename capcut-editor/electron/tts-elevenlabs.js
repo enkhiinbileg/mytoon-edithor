@@ -71,6 +71,20 @@ async function request(pathname, apiKey, init = {}) {
 }
 
 const DEFAULT_VOICE_ID = 'TX3LPaxmHKxFdv7VOQHJ'; // Liam (Premade - Free API compatible)
+const PINNED_VOICES = [
+  {
+    id: DEFAULT_VOICE_ID,
+    name: '⭐ Liam (Үндсэн хоолой · Free API)',
+    category: 'premade',
+    description: 'Energetic · Young male · Social media creator'
+  },
+  {
+    id: 'NOpBlnGInO9m6vDvFkFC',
+    name: '⭐ Grandpa Spuds Oxley (Түүх өгүүлэгч)',
+    category: 'cloned',
+    description: 'Warm · Friendly · Male narrator'
+  }
+];
 
 async function listVoices({ apiKey }) {
   if (!apiKey) throw new Error('No ElevenLabs API key configured.');
@@ -82,19 +96,21 @@ async function listVoices({ apiKey }) {
     category: v.category,
     description: [v.labels?.accent, v.labels?.gender, v.labels?.age].filter(Boolean).join(' · ')
   }));
-  const liamIdx = voices.findIndex((v) => v.id === DEFAULT_VOICE_ID || v.name.toLowerCase().startsWith('liam'));
-  if (liamIdx > -1) {
-    const [def] = voices.splice(liamIdx, 1);
-    voices.unshift({ ...def, id: DEFAULT_VOICE_ID, name: `⭐ Liam (Үндсэн хоолой · Free API)` });
-  } else {
-    voices.unshift({
-      id: DEFAULT_VOICE_ID,
-      name: '⭐ Liam (Үндсэн хоолой · Free API)',
-      category: 'premade',
-      description: 'Energetic · Young male · Social media creator'
-    });
-  }
-  return voices;
+
+  const pinnedIds = new Set(PINNED_VOICES.map((v) => v.id));
+  const mergedPinned = PINNED_VOICES.map((pinned) => {
+    const idx = voices.findIndex(
+      (v) => v.id === pinned.id || (pinned.id === DEFAULT_VOICE_ID && v.name.toLowerCase().startsWith('liam'))
+    );
+    if (idx > -1) {
+      const [found] = voices.splice(idx, 1);
+      return { ...found, id: pinned.id, name: pinned.name };
+    }
+    return { ...pinned };
+  });
+
+  const rest = voices.filter((v) => !pinnedIds.has(v.id));
+  return [...mergedPinned, ...rest];
 }
 
 /**

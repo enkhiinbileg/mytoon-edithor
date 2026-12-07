@@ -9,6 +9,14 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 try:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+try:
     import onnxruntime as _ort
     _ort.set_default_logger_severity(4)
 except Exception:
@@ -87,7 +95,7 @@ def clamp01(val):
 
 
 def emit_progress(message, percent):
-    print(json.dumps({"type": "progress", "message": message, "percent": int(percent)}, ensure_ascii=False), flush=True)
+    print(json.dumps({"type": "progress", "message": message, "percent": int(percent)}, ensure_ascii=True), flush=True)
 
 
 def check_env():
@@ -136,12 +144,19 @@ def warmup_models():
 
     ort.set_default_logger_severity(4)
     dummy = Image.new("RGB", (320, 320), (240, 240, 240))
+    emit_progress("AI модел 1/6: WD14 SwinV2 v3 (~445 MB) татаж байна...", 10)
     get_wd14_tags(dummy, model_name="SwinV2_v3", general_threshold=0.20)
+    emit_progress("AI модел 2/6: Anime Rating (~16 MB) татаж байна...", 55)
     anime_dbrating_score(dummy)
+    emit_progress("AI модел 3/6: NSFW Classifier (~10 MB) татаж байна...", 65)
     nsfw_pred_score(dummy)
+    emit_progress("AI модел 4/6: Face Detection (~42 MB) татаж байна...", 75)
     detect_faces(dummy)
+    emit_progress("AI модел 5/6: Censor Detection (~42 MB) татаж байна...", 85)
     detect_censors(dummy)
+    emit_progress("AI модел 6/6: NudeNet (~12 MB) татаж байна...", 95)
     detect_with_nudenet(dummy)
+    emit_progress("Бүх AI модел бэлэн боллоо!", 100)
 
 
 def trim_whitespace_borders(pil_img):
@@ -516,7 +531,7 @@ def run_analyze(input_path, output_path):
     import onnxruntime as ort
 
     ort.set_default_logger_severity(4)
-    with open(input_path, "r", encoding="utf-8") as f:
+    with open(input_path, "r", encoding="utf-8-sig") as f:
         req = json.load(f)
 
     panels = req.get("panels", [])
