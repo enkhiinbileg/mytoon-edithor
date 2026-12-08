@@ -260,12 +260,30 @@ async function transcribeWithGroq(mediaPath, { language = 'mn', onProgress, sign
 
     if (!data) {
       let lastErrText = '';
+      let lastStatus = 0;
       let success = false;
+      let transientErrors = 0;
+      const maxTransientRetries = 6;
+      const transientDelays = [2, 4, 7, 12, 20, 30];
 
-      const maxChunkAttempts = Math.max(4, keys.length * 3);
+      const isTransientStatus = (st) => st === 408 || st === 500 || st === 502 || st === 503 || st === 504 || (st >= 520 && st <= 529);
+
+      const sleepAbortable = async (seconds, msgBuilder) => {
+        for (let s = seconds; s > 0; s--) {
+          signal?.throwIfAborted();
+          if (msgBuilder) {
+            onProgress?.({ stage: 'transcribe', message: msgBuilder(s) });
+          }
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      };
+
+      const maxChunkAttempts = Math.max(8, keys.length * 3 + maxTransientRetries);
+      let keyCursor = currentKeyIndex;
+
       for (let attempt = 0; attempt < maxChunkAttempts; attempt++) {
         signal?.throwIfAborted();
-        const activeKey = keys[(currentKeyIndex + attempt) % keys.length];
+        const activeKey = keys[keyCursor % keys.length];
         const form = new FormData();
         form.append('file', new Blob([fileBuffer]), 'speech.wav');
         form.append('model', 'whisper-large-v3');
@@ -278,16 +296,44 @@ async function transcribeWithGroq(mediaPath, { language = 'mn', onProgress, sign
           form.append('prompt', userPrompt);
         }
 
-        const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${activeKey}` },
-          body: form,
-          signal
-        });
+        const reqCtrl = new AbortController();
+        const reqTimer = setTimeout(() => reqCtrl.abort(new Error('Groq request timeout (60s)')), 60000);
+        const onOuterAbort = () => reqCtrl.abort(signal?.reason);
+        signal?.addEventListener('abort', onOuterAbort, { once: true });
+
+        let res = null;
+        try {
+          res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${activeKey}` },
+            body: form,
+            signal: reqCtrl.signal
+          });
+        } catch (netErr) {
+          clearTimeout(reqTimer);
+          signal?.removeEventListener('abort', onOuterAbort);
+          if (signal?.aborted) throw netErr;
+          lastStatus = 0;
+          lastErrText = netErr?.message || String(netErr);
+          if (transientErrors < maxTransientRetries) {
+            const waitSec = transientDelays[Math.min(transientErrors, transientDelays.length - 1)];
+            transientErrors++;
+            keyCursor++;
+            await sleepAbortable(
+              waitSec,
+              (s) => `⚡ Groq холболт түр тасарлаа — ${s} сек дараа дахин оролдоно (${transientErrors}/${maxTransientRetries})...`
+            );
+            continue;
+          }
+          throw new Error(`Groq сүлжээний алдаа: ${lastErrText}`);
+        } finally {
+          clearTimeout(reqTimer);
+          signal?.removeEventListener('abort', onOuterAbort);
+        }
 
         if (res.ok) {
           data = await res.json();
-          currentKeyIndex = (currentKeyIndex + attempt) % keys.length;
+          currentKeyIndex = keyCursor % keys.length;
           success = true;
           try {
             fs.writeFileSync(chunkCacheFile, JSON.stringify(data));
@@ -296,29 +342,52 @@ async function transcribeWithGroq(mediaPath, { language = 'mn', onProgress, sign
           break;
         }
 
-        lastErrText = await res.text();
+        lastStatus = res.status;
+        lastErrText = await res.text().catch(() => '');
+
+        // Transient upstream server hiccup (502 Bad Gateway / 503 / 504 / 500 / 408) -> backoff & retry!
+        if (isTransientStatus(res.status)) {
+          if (transientErrors < maxTransientRetries) {
+            const waitSec = transientDelays[Math.min(transientErrors, transientDelays.length - 1)];
+            transientErrors++;
+            keyCursor++;
+            await sleepAbortable(
+              waitSec,
+              (s) => `⚡ Groq сервер түр ачаалалтай (${res.status}) — ${s} сек дараа дахин оролдоно (${transientErrors}/${maxTransientRetries})...`
+            );
+            continue;
+          }
+          throw new Error(`Groq сервер түр ачаалалтай байна (${res.status}). Хэдэн секунд хүлээгээд "Зогссон алхмаас үргэлжлүүлэх" дарна уу (кредит дахин үрэхгүй).`);
+        }
+
+        // Invalid/revoked single key -> try next key if pool has more keys
+        if ((res.status === 401 || res.status === 403) && keys.length > 1 && attempt + 1 < keys.length) {
+          keyCursor++;
+          continue;
+        }
+
         if (res.status !== 429) {
           throw new Error(`Groq API алдаа (${res.status}): ${lastErrText}`);
         }
 
-        // If all keys tested and wait time is <= 240s, do a friendly countdown wait and retry
+        // 429 Rate limit -> rotate key, and if all keys cycled, honor retry-after countdown
+        keyCursor++;
         if ((attempt + 1) % keys.length === 0) {
           const waitMatch = /try again in\s+(?:(\d+)\s*m(?:in)?)?\s*([\d.]+)\s*s/i.exec(lastErrText);
           const waitSec = waitMatch ? Math.ceil(Number(waitMatch[1] || 0) * 60 + Number(waitMatch[2] || 0)) : 0;
           if (waitSec > 0 && waitSec <= 240 && attempt + 1 < maxChunkAttempts) {
-            for (let s = waitSec + 1; s > 0; s--) {
-              signal?.throwIfAborted();
-              onProgress?.({
-                stage: 'transcribe',
-                message: `⚡ Groq Cloud: Эрх сэргэхийг түр хүлээж байна (${s} сек)...`
-              });
-              await new Promise((r) => setTimeout(r, 1000));
-            }
+            await sleepAbortable(
+              waitSec + 1,
+              (s) => `⚡ Groq Cloud: Эрх сэргэхийг түр хүлээж байна (${s} сек)...`
+            );
           }
         }
       }
 
       if (!success || !data) {
+        if (lastStatus !== 429) {
+          throw new Error(`Groq API алдаа (${lastStatus || 'network'}): ${lastErrText || 'Сервер хариу өгсөнгүй'}`);
+        }
         let waitMsg = '';
         const waitMatch = /try again in ([^.]+)/i.exec(lastErrText);
         if (waitMatch) {
