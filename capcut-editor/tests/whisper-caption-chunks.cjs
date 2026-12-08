@@ -106,9 +106,10 @@ test('Groq integration retains segment-only speech, repetitions and source offse
   const wave = require('./helpers/pcm-wave.cjs');
   const ffArgs = [];
   let requests = 0;
-  const context = { module: { exports: {} }, console, process, FormData, Blob, Buffer,
+  const context = { module: { exports: {} }, console, process, FormData, Blob, Buffer, AbortController, setTimeout, clearTimeout,
     require: name => ({
       electron: { app: { getPath: () => '/isolated-caption-test' } },
+      './bundled-keys': { getBundledGroqKeys: () => [] },
       'node:fs': { mkdirSync() {}, existsSync: file => file === 'source.mp3' || files.has(file),
         statSync: () => ({ size: 1000, mtimeMs: 1 }),
         readFileSync: file => files.get(file) || Buffer.from('test audio'),

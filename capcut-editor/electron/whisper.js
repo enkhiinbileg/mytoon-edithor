@@ -201,6 +201,47 @@ function extractAudio(videoPath, { start = 0, duration, signal } = {}) {
   });
 }
 
+/** Compress 16 kHz mono WAV buffer to ~48 kbps MP3 (~6x smaller) for reliable fast cloud upload. */
+function compressWavForUpload(wavBuffer, signal) {
+  if (!Buffer.isBuffer(wavBuffer) || wavBuffer.length < 96 * 1024) {
+    return Promise.resolve({ buffer: wavBuffer, filename: 'speech.wav', mime: 'audio/wav' });
+  }
+  return new Promise((resolve) => {
+    try {
+      const proc = spawn(
+        ff.FFMPEG,
+        ['-hide_banner', '-loglevel', 'error', '-f', 'wav', '-i', 'pipe:0', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '48k', '-f', 'mp3', 'pipe:1'],
+        { windowsHide: true, signal }
+      );
+      const chunks = [];
+      let done = false;
+      const finish = (useCompressed) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (useCompressed) {
+          const out = Buffer.concat(chunks);
+          if (out.length > 512 && out.length < wavBuffer.length) {
+            return resolve({ buffer: out, filename: 'speech.mp3', mime: 'audio/mpeg' });
+          }
+        }
+        resolve({ buffer: wavBuffer, filename: 'speech.wav', mime: 'audio/wav' });
+      };
+      const timer = setTimeout(() => {
+        try { proc.kill(); } catch {}
+        finish(false);
+      }, 8000);
+      proc.stdout.on('data', (d) => chunks.push(d));
+      proc.on('error', () => finish(false));
+      proc.on('close', (code) => finish(code === 0));
+      proc.stdin.on('error', () => {});
+      proc.stdin.end(wavBuffer);
+    } catch {
+      resolve({ buffer: wavBuffer, filename: 'speech.wav', mime: 'audio/wav' });
+    }
+  });
+}
+
 async function transcribeWithGroq(mediaPath, { language = 'mn', onProgress, signal, start = 0, duration, apiKey, prompt, forceFresh = false } = {}) {
   const keys = apiKey ? [apiKey] : getGroqKeys();
   if (!keys.length) throw new Error('Groq API түлхүүр олдсонгүй. Тохиргоондоо Groq түлхүүрээ оруулна уу.');
@@ -263,8 +304,22 @@ async function transcribeWithGroq(mediaPath, { language = 'mn', onProgress, sign
       let lastStatus = 0;
       let success = false;
       let transientErrors = 0;
-      const maxTransientRetries = 6;
-      const transientDelays = [2, 4, 7, 12, 20, 30];
+      let strategyIdx = 0;
+
+      // Multi-strategy fallback ladder: breaks Groq whisper-large-v3 poison-chunk
+      // decoder hangs / 502 loops by progressively dropping prompt, adjusting temp,
+      // and failing over to whisper-large-v3-turbo / segment-only timestamps.
+      const STRATEGIES = [
+        { model: 'whisper-large-v3', temp: '0', withPrompt: true, wordTs: true, withLang: true, timeoutMs: 25000, label: 'large-v3' },
+        { model: 'whisper-large-v3', temp: '0', withPrompt: false, wordTs: true, withLang: true, timeoutMs: 25000, label: 'large-v3 (prompt-гүй)' },
+        { model: 'whisper-large-v3', temp: '0.2', withPrompt: false, wordTs: true, withLang: true, timeoutMs: 25000, label: 'large-v3 (temp 0.2)' },
+        { model: 'whisper-large-v3-turbo', temp: '0', withPrompt: false, wordTs: true, withLang: true, timeoutMs: 25000, label: 'large-v3-turbo' },
+        { model: 'whisper-large-v3-turbo', temp: '0.2', withPrompt: false, wordTs: false, withLang: true, timeoutMs: 30000, label: 'turbo (segment)' },
+        { model: 'whisper-large-v3-turbo', temp: '0.2', withPrompt: false, wordTs: false, withLang: false, timeoutMs: 30000, label: 'turbo (auto)' },
+        { model: 'whisper-large-v3', temp: '0.2', withPrompt: false, wordTs: false, withLang: true, timeoutMs: 35000, label: 'large-v3 (segment)' }
+      ];
+      const maxTransientRetries = STRATEGIES.length - 1;
+      const transientDelays = [1, 2, 3, 5, 8, 12];
 
       const isTransientStatus = (st) => st === 408 || st === 500 || st === 502 || st === 503 || st === 504 || (st >= 520 && st <= 529);
 
@@ -278,26 +333,32 @@ async function transcribeWithGroq(mediaPath, { language = 'mn', onProgress, sign
         }
       };
 
-      const maxChunkAttempts = Math.max(8, keys.length * 3 + maxTransientRetries);
+      const uploadAudio = await compressWavForUpload(fileBuffer, signal);
+      const maxChunkAttempts = Math.max(10, keys.length * 3 + maxTransientRetries);
       let keyCursor = currentKeyIndex;
 
       for (let attempt = 0; attempt < maxChunkAttempts; attempt++) {
         signal?.throwIfAborted();
         const activeKey = keys[keyCursor % keys.length];
+        const strat = STRATEGIES[Math.min(strategyIdx, STRATEGIES.length - 1)];
         const form = new FormData();
-        form.append('file', new Blob([fileBuffer]), 'speech.wav');
-        form.append('model', 'whisper-large-v3');
+        form.append('file', new Blob([uploadAudio.buffer], { type: uploadAudio.mime }), uploadAudio.filename);
+        form.append('model', strat.model);
         form.append('response_format', 'verbose_json');
-        form.append('language', lang);
-        form.append('timestamp_granularities[]', 'word');
+        if (strat.withLang) {
+          form.append('language', lang);
+        }
+        if (strat.wordTs) {
+          form.append('timestamp_granularities[]', 'word');
+        }
         form.append('timestamp_granularities[]', 'segment');
-        form.append('temperature', '0');
-        if (userPrompt) {
+        form.append('temperature', strat.temp);
+        if (strat.withPrompt && userPrompt) {
           form.append('prompt', userPrompt);
         }
 
         const reqCtrl = new AbortController();
-        const reqTimer = setTimeout(() => reqCtrl.abort(new Error('Groq request timeout (60s)')), 60000);
+        const reqTimer = setTimeout(() => reqCtrl.abort(new Error(`Groq request timeout (${Math.round(strat.timeoutMs / 1000)}s)`)), strat.timeoutMs);
         const onOuterAbort = () => reqCtrl.abort(signal?.reason);
         signal?.addEventListener('abort', onOuterAbort, { once: true });
 
@@ -318,10 +379,12 @@ async function transcribeWithGroq(mediaPath, { language = 'mn', onProgress, sign
           if (transientErrors < maxTransientRetries) {
             const waitSec = transientDelays[Math.min(transientErrors, transientDelays.length - 1)];
             transientErrors++;
+            strategyIdx = Math.min(strategyIdx + 1, STRATEGIES.length - 1);
+            const nextStrat = STRATEGIES[strategyIdx];
             keyCursor++;
             await sleepAbortable(
               waitSec,
-              (s) => `⚡ Groq холболт түр тасарлаа — ${s} сек дараа дахин оролдоно (${transientErrors}/${maxTransientRetries})...`
+              (s) => `⚡ Groq түр удааширлаа — ${nextStrat.label} горимоор ${s} сек дараа дахин оролдоно (${transientErrors}/${maxTransientRetries})...`
             );
             continue;
           }
@@ -345,15 +408,17 @@ async function transcribeWithGroq(mediaPath, { language = 'mn', onProgress, sign
         lastStatus = res.status;
         lastErrText = await res.text().catch(() => '');
 
-        // Transient upstream server hiccup (502 Bad Gateway / 503 / 504 / 500 / 408) -> backoff & retry!
+        // Transient upstream server hiccup (502 Bad Gateway / 503 / 504 / 500 / 408) -> escalate model/params & retry!
         if (isTransientStatus(res.status)) {
           if (transientErrors < maxTransientRetries) {
             const waitSec = transientDelays[Math.min(transientErrors, transientDelays.length - 1)];
             transientErrors++;
+            strategyIdx = Math.min(strategyIdx + 1, STRATEGIES.length - 1);
+            const nextStrat = STRATEGIES[strategyIdx];
             keyCursor++;
             await sleepAbortable(
               waitSec,
-              (s) => `⚡ Groq сервер түр ачаалалтай (${res.status}) — ${s} сек дараа дахин оролдоно (${transientErrors}/${maxTransientRetries})...`
+              (s) => `⚡ Groq сервер (${res.status}) — ${nextStrat.label} горимоор ${s} сек дараа дахин оролдоно (${transientErrors}/${maxTransientRetries})...`
             );
             continue;
           }
