@@ -35,7 +35,12 @@ const MODELS = [
 const isV3 = (modelId) => String(modelId).startsWith('eleven_v3');
 const isV4 = (modelId) => String(modelId).startsWith('eleven_v4');
 
-const REQUEST_TIMEOUT_MS = 240000;
+const REQUEST_TIMEOUT_MS = 95000;
+
+function adaptiveTimeoutMs(text) {
+  const len = String(text || '').length;
+  return Math.max(45000, Math.min(120000, 35000 + len * 25));
+}
 
 async function request(pathname, apiKey, init = {}) {
   let res;
@@ -206,6 +211,7 @@ async function speak({
     apiKey,
     {
       signal,
+      timeoutMs: adaptiveTimeoutMs(text),
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'audio/mpeg' },
       body: JSON.stringify(requestBody)
@@ -259,6 +265,7 @@ async function speakWithTimestamps({
     apiKey,
     {
       signal,
+      timeoutMs: adaptiveTimeoutMs(text),
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(body)

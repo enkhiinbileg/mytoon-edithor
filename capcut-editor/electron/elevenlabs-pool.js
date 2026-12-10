@@ -269,6 +269,41 @@ async function dispatchPoolTTS({
     initialTotal = Math.max(initialTotal, completedCount + queue.length);
   }
 
+  // Split any oversized uncached chunks into fast parallel-friendly pieces (~2,200 chars)
+  // AFTER cache recovery so previously cached 9,000-char parts are 100% preserved with zero credit loss,
+  // while uncached giant chunks never stall a single key for 4+ minutes.
+  const SAFE_PARALLEL_CHUNK_CHARS = 2200;
+  async function splitTextRecursive(text, maxChars) {
+    const clean = String(text || '').trim();
+    if (!clean || clean.length <= maxChars) return clean ? [clean] : [];
+    const pair = splitTaskAtBoundary(clean, maxChars);
+    if (!pair) return [clean];
+    await cache?.writeSplit?.(clean, pair);
+    const left = await splitTextRecursive(pair[0], maxChars);
+    const right = await splitTextRecursive(pair[1], maxChars);
+    return [...left, ...right];
+  }
+  const normalizedQueue = [];
+  for (const task of queue) {
+    if (task.text.length > SAFE_PARALLEL_CHUNK_CHARS) {
+      const subTexts = await splitTextRecursive(task.text, SAFE_PARALLEL_CHUNK_CHARS);
+      if (subTexts.length > 1) {
+        subTexts.forEach((st, idx) => {
+          normalizedQueue.push({
+            path: [...task.path, idx],
+            text: st,
+            retries: 0,
+            failedKeys: new Set(task.failedKeys)
+          });
+        });
+        continue;
+      }
+    }
+    normalizedQueue.push(task);
+  }
+  queue = normalizedQueue;
+  initialTotal = Math.max(initialTotal, completedCount + queue.length);
+
   // Maximum concurrent tasks: min(workers.length, 6)
   const maxConcurrency = Math.min(Math.max(1, workers.length), 6);
 
@@ -302,9 +337,11 @@ async function dispatchPoolTTS({
 
   function getMaxRequestLimit(w) {
     const tier = String(w.quota?.tier || '').toLowerCase();
+    const isModernV = /^eleven_v[34]/i.test(String(modelId || ''));
     if (tier === 'free') return 2450;
-    if (tier === 'starter') return 5000;
-    return 10000;
+    if (isModernV) return 2450;
+    if (tier === 'starter') return 4500;
+    return 4500;
   }
 
   // Helper to find next available worker with sufficient remaining credits and tier capacity
@@ -459,6 +496,25 @@ async function dispatchPoolTTS({
         `pool_part_${task.path.join('_')}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp3`
       );
 
+      const chunkStartedAt = Date.now();
+      const heartbeatTimer = typeof setInterval === 'function'
+        ? setInterval(() => {
+            if (fatalError || controller.signal.aborted) return;
+            const sec = Math.max(1, Math.round((Date.now() - chunkStartedAt) / 1000));
+            onProgress?.({
+              stage: 'pool-chunk-heartbeat',
+              chunkIndex: completedCount + 1,
+              totalChunks: Math.max(initialTotal, completedCount + queue.length + 1),
+              completedCount,
+              keyLabel: worker.label,
+              message: `🎙️ [${completedCount + 1}/${Math.max(initialTotal, completedCount + queue.length + 1)}] -> ${worker.label} уншиж байна (${task.text.length} тэмдэгт · ${sec} сек)...`
+            });
+          }, 5000)
+        : null;
+      const stopHeartbeat = () => {
+        if (heartbeatTimer && typeof clearInterval === 'function') clearInterval(heartbeatTimer);
+      };
+
       try {
         const ttsRes = await tts.speakWithTimestamps('elevenlabs', {
           apiKey: worker.apiKey,
@@ -471,6 +527,7 @@ async function dispatchPoolTTS({
           file: partAudioFile,
           signal: controller.signal
         });
+        stopHeartbeat();
 
         if (!fs.existsSync(partAudioFile)) {
           throw new Error('Аудио файл үүссэнгүй.');
@@ -541,6 +598,7 @@ async function dispatchPoolTTS({
           message: `✅ [${completedCount}/${displayTotal}] хэсэг амжилттай (${worker.label}, -${creditsDeducted} кредит, үлдэгдэл: ${worker.remaining.toLocaleString()})...`
         });
       } catch (err) {
+        stopHeartbeat();
         worker.busy = false;
         if (fatalError || controller.signal.aborted) return;
         const causeStr = err.cause?.message || err.cause?.code || '';
@@ -592,6 +650,22 @@ async function dispatchPoolTTS({
           });
         } else {
           task.failedKeys.add(worker.id);
+          // If a long chunk timed out or hit a transient server error, split it in half
+          // so smaller requests succeed fast across multiple keys instead of timing out again.
+          const isTimeoutLike = err.code === 'ETIMEDOUT' || /timeout|timed out|504|502|503|socket/i.test(errMsg);
+          if (isTimeoutLike && task.text.length > 900) {
+            const halfPair = splitTaskAtBoundary(task.text, Math.floor(task.text.length / 2) + 80);
+            if (halfPair) {
+              enqueueSplitSubtasks(task, halfPair);
+              onProgress?.({
+                stage: 'pool-chunk-retry',
+                keyLabel: worker.label,
+                message: `⚠️ ${worker.label} удааширсан тул хэсгийг 2 жижиг болгон хувааж дахин уншуулж байна...`
+              });
+              await sleep(500);
+              continue;
+            }
+          }
           onProgress?.({
             stage: 'pool-chunk-retry',
             keyLabel: worker.label,
