@@ -1,0 +1,41 @@
+.btn.vt-launch {display:inline-flex;align-items:center;gap:6px;background:#173934;color:#8aefcf;border:1px solid #286454;white-space:nowrap;font-size:12px;font-weight:600;padding:6px 10px}
+.vt-overlay{position:fixed;inset:0;background:#04050ac9;z-index:100000;display:grid;place-items:center;padding:18px;color:#f3f4fa}
+.vt-card{width:min(570px,96vw);max-height:91vh;overflow:auto;background:#17191f;border:1px solid #393b48;box-shadow:0 20px 88px #0009;border-radius:18px;padding:24px;box-sizing:border-box;font:14px/1.45 "Segoe UI",sans-serif}
+.vt-card header,.vt-card footer,.vt-card li{display:flex;align-items:center;gap:10px}
+.vt-card header,.vt-card footer{justify-content:space-between}
+.vt-card small,.vt-card .vt-done,.vt-card .ok i{color:#67e8c5}
+.vt-card small{font-weight:700;letter-spacing:1.2px;font-size:10px}
+.vt-card h2{font-size:23px;margin:4px 0 0}
+.vt-card p,.vt-card span,.vt-files{font-size:13px;color:#aeb2c2}
+.vt-card label{display:block;font-weight:600;margin:18px 0 12px}
+.vt-card input,.vt-card button{font:inherit;border-radius:9px;padding:10px 14px;background:#292c36;color:#fafaff;border:1px solid #393d4b}
+.vt-card input{box-sizing:border-box;display:block;width:100%;margin-top:7px;background:#101116;font-weight:400}
+.vt-card button{cursor:pointer;font-weight:600}
+.vt-card button:disabled{opacity:.5;cursor:default}
+.vt-card button:hover:not(:disabled){filter:brightness(1.18)}
+.vt-card .vt-pick{border:1px dashed #547e7a;width:100%;color:#86e5cd;background:#142722;padding:16px}
+.vt-pick span{display:block;font-weight:400;margin-top:4px;font-size:12px}
+.vt-files,.vt-log,.vt-error{max-height:76px;overflow:auto;overflow-wrap:anywhere;margin-top:10px;user-select:text}
+.vt-card ol{list-style:none;padding:12px 14px;margin:14px 0;background:#101218;border-radius:10px}
+.vt-card li{color:#989eae;font-size:13px;padding:4px 0}
+.vt-card i{border-radius:50%;font:12px/21px "Segoe UI";text-align:center;background:#282c37;width:21px}
+.vt-card li span{margin-left:auto}
+.vt-card .current{color:white;font-weight:600}
+.vt-card .current i{background:#6958d9}
+.vt-card .ok{color:#d5e5df}
+.vt-card .vt-error{color:#ffaba6}
+.vt-log{font:12px/1.5 Consolas,monospace;color:#b7b1fb}
+.vt-card footer{margin-top:16px;padding-top:16px;border-top:1px solid #32343e}
+.vt-card .vt-go{color:#081c18;background:#64e3bf;border:0}
+.pron.vt-overlay{z-index:100010}
+.pron .pr-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pron .pr-line input[type=checkbox]{width:auto;margin:0;accent-color:#64e3bf}
+.pron audio{display:block;width:100%;height:38px;margin:12px 0}
+.pron select{padding:11px;background:#101116;color:white;border:1px solid #393d4b;border-radius:9px}
+.pron .pr-row{margin:6px 0}
+.pron .pr-row button:first-child{flex:1;text-align:left;overflow-wrap:anywhere}
+.pron [role=status]{color:#f6cd89;margin-top:10px;overflow-wrap:anywhere}
+.pron .pr-test{background:#112724;border:1px solid #31524b;border-radius:12px;padding:14px;margin-top:16px}
+.pron .pr-test label{margin-top:0}
+.pron .pr-test p{margin:9px 0 0}
+.pron .pr-test button{flex:1}

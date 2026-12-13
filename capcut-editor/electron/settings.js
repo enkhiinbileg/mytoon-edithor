@@ -73,6 +73,7 @@ const SECRET_KEYS = [
   'geminiApiKey',
   'openaiApiKey',
   'elevenLabsApiKey',
+  'vastApiKey',
   'azureSpeechKey',
   'groqApiKey'
 ];
@@ -285,6 +286,8 @@ function update(patch) {
   for (const [k, v] of Object.entries(patch)) {
     if (SECRET_KEYS.includes(k)) {
       const clean = v ? String(v).trim() : '';
+      if (k === 'vastApiKey' && clean && !safeStorage.isEncryptionAvailable())
+        throw new Error('Windows encryption unavailable');
       s[k] = clean ? encrypt(clean) : '';
     } else {
       s[k] = v;
@@ -297,6 +300,7 @@ function update(patch) {
 /** Main-process only. Never send the result over IPC. */
 function secret(name) {
   const dec = decrypt(read()[name]);
+  if (name === 'vastApiKey') return dec;
   if (!dec && name === 'groqApiKey') {
     return getGroqFileKey() || bundledKeys.getBundledSecret('groqApiKey');
   }

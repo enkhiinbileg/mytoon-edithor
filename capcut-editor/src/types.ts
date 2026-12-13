@@ -362,6 +362,11 @@ export interface ImagePlanRow {
   keyframes: Keyframe[];
 }
 
+export type PronRule = {key:string; say:string; transfer:boolean; audio?:string};
+export interface VoiceTrainingState {
+  name?:string; status:'idle'|'running'|'error'|'stopped'|'done'; stage:number; steps:string[];
+  inputs:string[]; ready:boolean; started?:number; minutes?:number; detail?:string; step?:number;
+}
 declare global {
   interface Window {
     api: ProjectApi & {
@@ -390,6 +395,16 @@ declare global {
       runFastRecap(spec: FastRecapSpec): Promise<FastRecapResult>;
       startDubPipeline(spec: Record<string, unknown>): Promise<FastRecapResult>;
       onRecapProgress(cb:(p:Record<string,unknown>)=>void):()=>void;
+      pronunciationPreview(voice:string,text:string,current?:boolean):Promise<string>;
+      pronunciationRules(op:'list'|'save'|'delete',rule?:PronRule):Promise<PronRule[]>;
+      pronunciationAudio(audio:string,voice?:string):Promise<{audio:string;say?:string}>;
+      trainingStatus(): Promise<VoiceTrainingState>;
+      trainingVoices(): Promise<{id:string;name:string}[]>;
+      trainingPick(): Promise<VoiceTrainingState>;
+      trainingStart(name:string,retry:boolean): Promise<VoiceTrainingState>;
+      trainingStop(): Promise<VoiceTrainingState>;
+      trainingFolder(): Promise<string>;
+      checkVast(): Promise<boolean>;
       readSettings(): Promise<AppSettings>;
       updateSettings(patch: Record<string, unknown>): Promise<AppSettings>;
       getAvailableFonts(): Promise<FontCatalog>;
@@ -742,6 +757,7 @@ export interface ScriptStudioSpec {
   geminiModel?: string;
   mode?: 'hybrid' | 'freeze' | 'cut' | 'audio_only';
   audioOnly?: boolean;
+  liveVoiceId?: string;
   useVision?: boolean;
   panelPacing?: 'auto' | number;
   chunkSize?: number;

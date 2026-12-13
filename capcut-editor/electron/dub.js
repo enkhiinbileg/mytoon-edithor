@@ -54,7 +54,7 @@ async function synthesize(segments, opts = {}, onProgress) {
   const { providerId = 'elevenlabs', apiKey, region, voiceId, modelId,
     stability = 0.5, similarity = 0.75, maxTempo = 1.35, tailSeconds = 2,
     signal, concurrency = 2, mediaDuration = Infinity } = opts;
-  if (!apiKey) throw new Error('No API key configured for the selected voice provider.');
+  if (providerId !== 'omnivoice' && !apiKey) throw new Error('No API key configured for the selected voice provider.');
   if (!voiceId) throw new Error('No voice selected.');
   if (!Number.isFinite(maxTempo) || maxTempo < 1 || maxTempo > 2) throw new Error('Invalid maximum voice speed.');
   const spoken = segments.filter(s => (s.translated || '').trim()).sort((a,b) => a.start-b.start);
@@ -67,7 +67,7 @@ async function synthesize(segments, opts = {}, onProgress) {
   fs.mkdirSync(dir, { recursive: true });
   const run = opts.limiter || work.limiter(concurrency, signal);
   let done = 0, cached = 0;
-  const clips = await work.map(spoken, Math.max(1, Math.min(20, concurrency)), (seg, i) => run(async () => {
+  const clips = await work.map(spoken, ['omnivoice','vast'].includes(providerId) ? 1 : Math.max(1, Math.min(20, concurrency)), (seg, i) => run(async () => {
     work.check(signal);
     const speech = { providerId, region, voiceId, modelId, stability, similarity,
       text: seg.translated.trim(), previousText: spoken[i-1]?.translated || opts.previousText || '',

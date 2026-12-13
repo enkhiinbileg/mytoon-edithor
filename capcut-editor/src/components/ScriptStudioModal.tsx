@@ -1,3 +1,7 @@
+import VoiceProgress, { clockDuration, type VoiceSnapshot } from './VoiceProgress';
+import VastKey from './VastKey';
+import LocalVoiceOptions from '../components/LocalVoiceOptions';
+import LiveVoice, {type LiveResult} from './LiveVoice';
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { useEditor } from '../store';
 import { importPaths } from '../importMedia';
@@ -127,6 +131,8 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
   const [scriptText, setScriptText] = useState('');
   const [voices, setVoices] = useState<Voice[]>([]);
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(DEFAULT_VOICE_ID);
+  const cloudVoice = selectedVoiceId.startsWith("vast:");
+  const localVoice = /^(local|vast):/.test(selectedVoiceId);
   const [modelId, setModelId] = useState<string>('eleven_v4');
   const [speed, setSpeed] = useState<number>(1.0);
   const [stability, setStability] = useState<number>(0.5);
@@ -253,7 +259,39 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
 
   const [busy, setBusy] = useState<boolean>(false);
   const [progressMsg, setProgressMsg] = useState<string>('');
-  const [progressPct, setProgressPct] = useState<number>(0);
+  const [live,setLive]=useState<LiveResult|null>(null);
+  const localStream=selectedVoiceId.startsWith('local:');
+  const [voiceStarted, setVoiceStarted] = useState(0);
+  const [snapshot, setSnapshot] = useState<VoiceSnapshot | null>(null);
+  const startVoiceTimer = () => {
+    const start = Date.now();
+    setVoiceStarted(start);
+    setSnapshot({ stage: 'tts', percent: 0, received: start });
+    return start;
+  };
+  const updateVoice = (p: Record<string, unknown>) => {
+    if(p.stage==='live-audio'){
+      const file=p.file;
+      if(typeof file==='string')setLive(old=>old&&old.id===p.liveVoiceId?{...old,files:[...old.files,file]}:old);
+      return;
+    }
+    if (typeof p.message === 'string') setProgressMsg(p.message);
+    const stage = String(p.stage);
+    const received = Date.now();
+    if (stage === 'tts' && typeof p.percent === 'number') {
+      setSnapshot({ stage, received, percent: p.percent,
+        partIndex: typeof p.partIndex === 'number' ? p.partIndex : undefined,
+        totalParts: Number(p.totalParts), audioSeconds: typeof p.audioSeconds === 'number' ? p.audioSeconds : undefined,
+        etaSeconds: typeof p.etaSeconds === 'number' ? p.etaSeconds : null });
+    } else if (stage === 'chunk-start' || stage === 'chunk') {
+      const totalParts = Number(p.totalChunks) || 0;
+      const partIndex = (Number(p.chunkIndex) || 0) + Number(stage === 'chunk');
+      setSnapshot({ stage, received, partIndex, totalParts,
+        percent: totalParts ? Math.floor(1000 * partIndex / totalParts) / 10 : 0 });
+    } else if (stage === 'merge' || stage === 'done') {
+      setSnapshot(old => old && ({ ...old, stage: stage === 'done' ? old.stage : stage, percent: 100, etaSeconds: null }));
+    }
+  };
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [recovery, setRecovery] = useState<Awaited<ReturnType<typeof window.api.scanVoiceRecovery>> | null>(null);
   const [recoveredPath, setRecoveredPath] = useState('');
@@ -361,12 +399,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
           return a.name.localeCompare(b.name);
         });
         setVoices(sorted);
-        const hasDefault = sorted.some((v) => v.id === DEFAULT_VOICE_ID);
-        if (hasDefault) {
-          setSelectedVoiceId(DEFAULT_VOICE_ID);
-        } else if (!selectedVoiceId) {
-          setSelectedVoiceId(DEFAULT_VOICE_ID);
-        }
+        setSelectedVoiceId(current => current || DEFAULT_VOICE_ID);
       }
     } catch (e) {
       console.warn('Failed to load ElevenLabs voices:', e);
@@ -449,7 +482,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
     const charCount = text.length;
 
     const creditMultiplier = getModelCreditMultiplier(modelId);
-    const estCredits = Math.ceil(charCount * creditMultiplier);
+    const estCredits = localVoice ? 0 : Math.ceil(charCount * creditMultiplier);
 
     const activeKeys = keyPool.filter((k) => k.enabled);
     const activeKeyCount = activeKeys.length;
@@ -514,7 +547,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
       isAllFree,
       hasAnyPaid
     };
-  }, [scriptText, keyPool, chunkTargetSize, modelId]);
+  }, [scriptText, keyPool, chunkTargetSize, modelId, localVoice]);
 
   // Trim to nearest sentence boundary before pool capacity limit
   const handleTrimTo10k = () => {
@@ -537,7 +570,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
     }
   };
 
-  const handleRun = async (forceVoiceOnly?: boolean) => {
+  const handleRun = async (forceVoiceOnly?: boolean,listenOnly=false) => {
     const isVoiceOnly = forceVoiceOnly !== undefined ? forceVoiceOnly : (studioMode === 'voice_only');
 
     if (!scriptText.trim()) {
@@ -545,7 +578,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
       return;
     }
     const activeKeys = keyPool.filter((k) => k.enabled);
-    if (activeKeys.length === 0 && !hasApiKey) {
+    if (activeKeys.length === 0 && (!localVoice && !hasApiKey)) {
       setErrorMsg('ElevenLabs API түлхүүр бүртгэгдээгүй байна. "Түлхүүрийн сан" (API Key Pool) дээр дарж түлхүүр нэмнэ үү.');
       setPoolDrawerOpen(true);
       return;
@@ -560,31 +593,18 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
 
     setBusy(true);
     setErrorMsg('');
-    setProgressPct(5);
+    const liveVoiceId=isVoiceOnly&&localStream ? crypto.randomUUID() : undefined;
+    setLive(liveVoiceId?{id:liveVoiceId,files:[]}:null);
+    const started = startVoiceTimer();
     setProgressMsg(
-      isVoiceOnly
+      localVoice ? "OmniVoice · Хоолой үүсгэж байна..." : isVoiceOnly
         ? `🎙️ ElevenLabs Pool: ${metrics.activeKeyCount || 1} түлхүүрээр ${metrics.chunks.length} хэсэг дуу хоолойг зэрэгцүүлэн үүсгэж байна...`
         : `🎙️ ElevenLabs Pool: ${metrics.activeKeyCount || 1} түлхүүрээр ${metrics.chunks.length} хэсгийг зэрэгцүүлэн боловсруулж байна...`
     );
 
     let unsub: (() => void) | null = null;
     try {
-      unsub = window.api.onScriptStudioProgress?.((p: any) => {
-        if (p?.message) setProgressMsg(p.message);
-        if (p?.stage === 'tts' || p?.stage === 'pool-chunk-done' || p?.stage === 'pool-chunk-start') {
-          const total = p.totalParts || p.totalChunks || 1;
-          const current = p.partIndex !== undefined ? p.partIndex : (p.completedCount !== undefined ? p.completedCount : ((p.chunkIndex || 1) - 0.5));
-          const pct = Math.min(45, Math.max(10, Math.round(10 + (current / total) * 35)));
-          setProgressPct(pct);
-        } else if (p?.stage === 'chunk-start' || p?.stage === 'chunk') {
-          const totalChunks = p.totalChunks || 1;
-          const chunkIdx = p.chunkIndex || 0;
-          const pct = Math.round(45 + ((chunkIdx + 1) / totalChunks) * 50);
-          setProgressPct(pct);
-        } else if (p?.stage === 'done') {
-          setProgressPct(100);
-        }
-      });
+      unsub = window.api.onScriptStudioProgress?.(updateVoice);
 
       const res = await window.api.buildScriptRecap({
         scriptText: scriptText.trim(),
@@ -597,6 +617,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
         sourceOffset: Number(sourceOffset) || 0,
         mode: isVoiceOnly ? 'audio_only' : mode,
         audioOnly: isVoiceOnly,
+        liveVoiceId,
         useVision: isVoiceOnly ? false : useVision,
         panelPacing,
         chunkSize: chunkTargetSize
@@ -606,6 +627,14 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
         throw new Error(res.error || 'Скрипт студи алдаа заалаа.');
       }
 
+      if(liveVoiceId){
+        const master=res.audioPath;
+        setLive(old=>old?.id===liveVoiceId?{...old,master}:old);
+        if(listenOnly){
+          await importPaths([master]);
+          return;
+        }
+      }
       // Add generated audio file to media store and Audio 1 track
       const audioMediaItems = await importPaths([res.audioPath]);
       const masterAudioMedia = audioMediaItems[0];
@@ -639,10 +668,10 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
           });
 
           useEditor.getState().setPlayhead(0);
-          loadVoices();
+          if (!localVoice) loadVoices();
 
-          onSuccessNotice?.(`✨ AI Хоолой: ${metrics.chunks.length} хэсэг бүхий ${Math.round(audioClipDuration)}с дуу хоолой Timeline-ийн Audio зам болон Медиа санд амжилттай суулаа!`);
-          onClose();
+          onSuccessNotice?.(`Хоолой 100% · ${clockDuration((Date.now() - started) / 1000)} · ${Math.round(audioClipDuration)}с дуу хоолой Timeline-ийн Audio зам болон Медиа санд амжилттай суулаа!`);
+          if(!liveVoiceId)onClose();
           return;
         }
 
@@ -702,16 +731,18 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
         });
 
         useEditor.getState().setPlayhead(0);
-        loadVoices();
+        if (!localVoice) loadVoices();
 
-        onSuccessNotice?.(`✨ AI Скрипт Студи: ${metrics.chunks.length} хэсэгт таслагдсан ${cuts.length} үзэгдэл ${Math.round(audioClipDuration)}с хоолойтойгоор timeline дээр амжилттай суулаа!`);
+        onSuccessNotice?.(`Скрипт Студи 100% · ${clockDuration((Date.now() - started) / 1000)} · ${metrics.chunks.length} хэсэгт таслагдсан ${cuts.length} үзэгдэл ${Math.round(audioClipDuration)}с хоолойтойгоор timeline дээр амжилттай суулаа!`);
         onClose();
       }
     } catch (err: any) {
+      if(liveVoiceId)setLive(old=>old?.id===liveVoiceId&&!old.master?{...old,failed:true}:old);
       setErrorMsg(String(err?.message || err));
     } finally {
       unsub?.();
-      await window.api.getElevenKeyPool().then(setKeyPool).catch(() => {});
+      if(!localVoice)await window.api.getElevenKeyPool().then(setKeyPool).catch(() => {});
+      setSnapshot(null);
       setBusy(false);
     }
   };
@@ -722,7 +753,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
       return;
     }
     const activeKeys = keyPool.filter((k) => k.enabled);
-    if (activeKeys.length === 0 && !hasApiKey) {
+    if (activeKeys.length === 0 && (!localVoice && !hasApiKey)) {
       setErrorMsg('ElevenLabs API түлхүүр бүртгэгдээгүй байна. "Түлхүүрийн сан" (API Key Pool) дээр дарж түлхүүр нэмнэ үү.');
       setPoolDrawerOpen(true);
       return;
@@ -733,22 +764,12 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
 
     setBusy(true);
     setErrorMsg('');
-    setProgressPct(10);
-    setProgressMsg('🎙️ ElevenLabs: Дуу хоолойг үүсгэж, MP3 файлаар хадгалж байна...');
+    const started = startVoiceTimer();
+    setProgressMsg('🎙️ Дуу хоолойг үүсгэж, MP3 файлаар хадгалж байна...');
 
     let unsub: (() => void) | null = null;
     try {
-      unsub = window.api.onScriptStudioProgress?.((p: any) => {
-        if (p?.message) setProgressMsg(p.message);
-        if (p?.stage === 'tts' || p?.stage === 'pool-chunk-done' || p?.stage === 'pool-chunk-start') {
-          const total = p.totalParts || p.totalChunks || 1;
-          const current = p.partIndex !== undefined ? p.partIndex : (p.completedCount !== undefined ? p.completedCount : ((p.chunkIndex || 1) - 0.5));
-          const pct = Math.min(95, Math.max(10, Math.round(10 + (current / total) * 85)));
-          setProgressPct(pct);
-        } else if (p?.stage === 'done') {
-          setProgressPct(100);
-        }
-      });
+      unsub = window.api.onScriptStudioProgress?.(updateVoice);
 
       const res = await window.api.buildScriptRecap({
         scriptText: scriptText.trim(),
@@ -769,15 +790,16 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
         await window.api.copyFile(res.audioPath, savePath);
       }
       await importPaths([res.audioPath]);
-      loadVoices();
+      if (!localVoice) loadVoices();
 
-      onSuccessNotice?.(`💾 MP3 файл амжилттай хадгалагдаж, Медиа санд орлоо: ${savePath}`);
+      onSuccessNotice?.(`MP3 100% · ${clockDuration((Date.now() - started) / 1000)} · Файл амжилттай хадгалагдаж, Медиа санд орлоо: ${savePath}`);
       onClose();
     } catch (err: any) {
       setErrorMsg(String(err?.message || err));
     } finally {
       unsub?.();
       await window.api.getElevenKeyPool().then(setKeyPool).catch(() => {});
+      setSnapshot(null);
       setBusy(false);
     }
   };
@@ -877,7 +899,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
                     fontWeight: 600
                   }}
                 >
-                  {metrics.activeKeyCount > 0 ? `Багтаамж: ${metrics.maxCapacity.toLocaleString()} кредит (~${metrics.effectiveCharCapacity.toLocaleString()} тэмдэгт)` : 'Түлхүүр оруулна уу'}
+                  {cloudVoice ? "Vast.ai · GPU төлбөртэй" : localVoice ? "OmniVoice · Local" : metrics.activeKeyCount > 0 ? `Багтаамж: ${metrics.maxCapacity.toLocaleString()} кредит (~${metrics.effectiveCharCapacity.toLocaleString()} тэмдэгт)` : 'Түлхүүр оруулна уу'}
                 </span>
               </div>
               <span style={{ fontSize: 11, color: '#8e929d' }}>
@@ -958,7 +980,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
               <button className="btn" onClick={() => window.api.openExportPath(recoveredPath)}>Файлыг харуулах</button>
             </div>}
           </section>
-          {/* ElevenLabs Key Pool Dashboard */}
+          {!localVoice && <>
           <div
             style={{
               padding: '10px 14px',
@@ -1256,6 +1278,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
             )}
           </div>
 
+          </>}
           {/* Studio Working Mode Selector */}
           <div
             style={{
@@ -1438,7 +1461,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
             </div>
 
             {/* Eleven v4 Audio Tags Toolbar */}
-            <div
+            {!localVoice && <div
               style={{
                 display: 'flex',
                 flexDirection: 'column',
@@ -1757,7 +1780,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
               <div style={{ fontSize: 10, color: '#9ca3af', lineHeight: 1.4 }}>
                 💡 <strong>Хэрэглэх:</strong> <strong>✨ Авто Таг (Auto Tag)</strong> товч дээр дарж бүх текст эсвэл сонгосон хэсэгтээ сэтгэл хөдлөл, үйлдэл, харилцан ярианы тагуудыг нэг дор автоматаар оруулаарай. Мөн таг дээр дарж курсор байгаа байрлалд гараар оруулж болно.
               </div>
-            </div>
+            </div>}
 
             {/* Textarea */}
             <textarea
@@ -1767,7 +1790,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
               disabled={busy}
               onChange={(e) => setScriptText(e.target.value)}
               placeholder={
-                studioMode === 'voice_only'
+                localVoice ? 'Уншуулах монгол текстээ энд оруулна уу.' : studioMode === 'voice_only'
                   ? `Монгол тайлбар / зохиолын текстээ энд шууд Paste хийж оруулна уу... Дээрх [whispers], [laughs], [excited] зэрэг аудио тагуудыг ашиглан дүрүүдийн сэтгэл хөдлөлийг амьд жүжиглүүлж болно.`
                   : 'Монгол recap тайлбар зохиолоо энд шууд Paste хийж оруулна уу... Аудио тагуудыг өгүүлбэр бүрийн өмнө [whispers], [excited] хэлбэрээр оруулан жүжиглэлттэй recap үүсгэх боломжтой.'
               }
@@ -1803,7 +1826,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
             </div>
 
             {/* Chunks breakdown & Smart Chunking Selector */}
-            {metrics.chunks.length > 0 && (
+            {!localVoice && metrics.chunks.length > 0 && (
               <div
                 style={{
                   marginTop: 6,
@@ -1961,7 +1984,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
               border: '1px solid rgba(255,255,255,0.06)'
             }}
           >
-            {/* Model Selector */}
+            {cloudVoice ? <VastKey busy={busy} /> : localVoice ? <div><strong>OmniVoice · Монгол</strong><p>Энэ компьютер дээр уншина. API түлхүүр шаардахгүй.</p></div> :
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <label style={{ fontSize: 11, fontWeight: 600, color: '#aaa' }}>
                 ElevenLabs Модель:
@@ -2021,6 +2044,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
               )}
             </div>
 
+            }
             {/* Voice Selector */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <label style={{ fontSize: 11, fontWeight: 600, color: '#aaa' }}>
@@ -2039,6 +2063,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
                   fontSize: 12
                 }}
               >
+                <LocalVoiceOptions />
                 {!voices.some((v) => v.id === DEFAULT_VOICE_ID) && (
                   <option value={DEFAULT_VOICE_ID}>
                     ⭐ [Үндсэн хоолой] Liam (Premade · Free API)
@@ -2051,7 +2076,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
                 ))}
               </select>
               <span style={{ fontSize: 10, color: '#71717a' }}>
-                Та ElevenLabs дээр clone хийсэн дурын монгол хоолойгоо сонгож болно.
+                {cloudVoice ? 'Vast.ai · Нэг хүсэлтээр 4 хүртэл хэсэг уншина.' : 'MVZ, Cheese Anime хоолойг компьютер дээрээ үнэгүй ашиглана.'}
               </span>
             </div>
           </div>
@@ -2094,15 +2119,15 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
                     Зөвхөн дуу хоолой үүсгэх горим идэвхтэй (Voice Only)
                   </div>
                   <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 3, lineHeight: 1.45 }}>
-                    Таны оруулсан текстийг бүртгэлтэй {metrics.activeKeyCount} түлхүүрээр зэрэгцүүлэн уншуулж, 100% цэвэр студи дууг <strong>Timeline-ийн Audio зам</strong> болон <strong>Медиа санд</strong> автоматаар байршуулна. Видео бичлэг сонгох шаардлагагүй.
+                    Бэлэн аудиог <strong>Timeline-ийн Audio зам</strong> болон <strong>Медиа санд</strong> автоматаар байршуулна. Видео сонгох шаардлагагүй.
                   </div>
                 </div>
               </div>
 
               <button
                 type="button"
-                onClick={handleSaveMp3Directly}
-                disabled={busy || !scriptText.trim() || !hasApiKey}
+                onClick={localStream?()=>handleRun(true,true):handleSaveMp3Directly}
+                disabled={busy || !scriptText.trim() || (!localVoice && !hasApiKey)}
                 style={{
                   padding: '8px 14px',
                   borderRadius: 6,
@@ -2117,10 +2142,9 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
                   alignItems: 'center',
                   gap: 6
                 }}
-                title="Үүсгэсэн дуу хоолойг шууд компьютер дээрээ MP3 файл болгон хадгалах"
+                title={localStream?'Timeline өөрчлөхгүйгээр үүсгэж сонсоод MP3 татна':'MP3 хадгалах'}
               >
-                <span>💾</span>
-                <span>Шууд MP3 татах...</span>
+                <span>{localStream?'▶ Үүсгэж сонсох':'💾 Шууд MP3 татах...'}</span>
               </button>
             </div>
           ) : (
@@ -2332,44 +2356,6 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
             </>
           )}
 
-          {/* Progress / Status Display during generation */}
-          {busy && (
-            <div
-              style={{
-                padding: '14px 16px',
-                borderRadius: 8,
-                background: 'rgba(99, 102, 241, 0.1)',
-                border: '1px solid rgba(99, 102, 241, 0.3)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 650, color: '#a5b4fc' }}>
-                <span>{progressMsg || 'Боловсруулж байна...'}</span>
-                <span>{progressPct}%</span>
-              </div>
-              <div
-                style={{
-                  width: '100%',
-                  height: 6,
-                  borderRadius: 3,
-                  background: 'rgba(255,255,255,0.1)',
-                  overflow: 'hidden'
-                }}
-              >
-                <div
-                  style={{
-                    width: `${progressPct}%`,
-                    height: '100%',
-                    background: 'linear-gradient(90deg, #6366f1 0%, #00c48c 100%)',
-                    transition: 'width 0.3s ease'
-                  }}
-                />
-              </div>
-            </div>
-          )}
-
           {/* Error Message Display */}
           {errorMsg && (
             <div
@@ -2416,6 +2402,11 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
           )}
         </div>
 
+        {live && studioMode==='voice_only' && localStream && <LiveVoice key={live.id} result={live}/>}
+        {busy && (snapshot
+          ? <VoiceProgress start={voiceStarted} snapshot={snapshot} message={progressMsg} />
+          : <div style={{ padding: '12px 20px', color: '#a5b4fc' }}>{progressMsg || 'Боловсруулж байна…'}</div>)}
+
         {/* Modal Footer Actions */}
         <div
           style={{
@@ -2428,7 +2419,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
           }}
         >
           <div style={{ fontSize: 11, color: '#71717a' }}>
-            ⚡ Нийт багтаамж: {metrics.maxCapacity.toLocaleString()} кредит (~{metrics.effectiveCharCapacity.toLocaleString()} тэмдэгт боломжтой · {Math.min(metrics.activeKeyCount || 1, 6)} түлхүүр зэрэг)
+            {localVoice ? <>{cloudVoice ? 'Vast.ai · Төлбөртэй' : 'OmniVoice · Local'} · {metrics.charCount.toLocaleString()} тэмдэгт</> : <>⚡ Нийт багтаамж: {metrics.maxCapacity.toLocaleString()} кредит (~{metrics.effectiveCharCapacity.toLocaleString()} тэмдэгт боломжтой · {Math.min(metrics.activeKeyCount || 1, 6)} түлхүүр зэрэг)</>}
           </div>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
             <button
@@ -2445,7 +2436,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
               <button
                 type="button"
                 className="btn"
-                disabled={busy || !scriptText.trim() || !hasApiKey}
+                disabled={busy || !scriptText.trim() || (!localVoice && !hasApiKey)}
                 onClick={() => handleRun(true)}
                 style={{
                   padding: '8px 24px',
@@ -2468,7 +2459,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
                 <span>
                   {busy
                     ? 'Хоолойг үүсгэж байна...'
-                    : `Зөвхөн хоолой үүсгэх (${metrics.chunks.length} хэсэг)`}
+                    : localStream ? 'Үүсгээд Timeline-д нэмэх' : `Зөвхөн хоолой үүсгэх (${metrics.chunks.length} хэсэг)`}
                 </span>
               </button>
             ) : (
@@ -2476,7 +2467,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
                 <button
                   type="button"
                   className="btn"
-                  disabled={busy || !scriptText.trim() || !hasApiKey}
+                  disabled={busy || !scriptText.trim() || (!localVoice && !hasApiKey)}
                   onClick={() => handleRun(true)}
                   style={{
                     padding: '8px 14px',
@@ -2500,7 +2491,7 @@ export default function ScriptStudioModal({ isOpen, onClose, onSuccessNotice }: 
                 <button
                   type="button"
                   className="btn"
-                  disabled={busy || !scriptText.trim() || !videoPath || !hasApiKey}
+                  disabled={busy || !scriptText.trim() || !videoPath || (!localVoice && !hasApiKey)}
                   onClick={() => handleRun(false)}
                   style={{
                     padding: '8px 22px',

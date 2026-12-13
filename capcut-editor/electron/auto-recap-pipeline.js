@@ -540,36 +540,42 @@ async function preflightAutoPipeline(spec = {}, depsOverride = {}) {
         : `${rawSrt.length} мөр`
     });
 
-    // ElevenLabs pool/key check (exclude disabled/blocked/error and deduplicate same userId account)
-    const poolKeys = d.settings.getKeyPoolDecrypted ? d.settings.getKeyPoolDecrypted() : [];
-    const activePoolKeys = poolKeys.filter((k) => k.enabled !== false && k.status !== 'blocked' && k.status !== 'error' && (k.quota?.remaining ?? 10000) > 0);
-    const seenPoolUsers = new Set();
     let poolRemaining = 0;
-    for (const k of activePoolKeys) {
-      const rem = k.quota?.remaining ?? 10000;
-      const uid = k.quota?.userId;
-      if (uid) {
-        if (seenPoolUsers.has(uid)) continue;
-        seenPoolUsers.add(uid);
+    if (spec.voiceId?.startsWith('vast:')) {
+      checks.push({ id:'vast', label:'Vast.ai', ok:!!d.settings.secret('vastApiKey'), detail:'Script Studio · Vast.ai API Key' });
+    } else if (spec.voiceId?.startsWith('local:')) {
+      checks.push({ id: 'omnivoice', label: 'OmniVoice', ok: true, detail: spec.voiceId });
+    } else {
+      // ElevenLabs pool/key check (exclude disabled/blocked/error and deduplicate same userId account)
+      const poolKeys = d.settings.getKeyPoolDecrypted ? d.settings.getKeyPoolDecrypted() : [];
+      const activePoolKeys = poolKeys.filter((k) => k.enabled !== false && k.status !== 'blocked' && k.status !== 'error' && (k.quota?.remaining ?? 10000) > 0);
+      const seenPoolUsers = new Set();
+      for (const k of activePoolKeys) {
+        const rem = k.quota?.remaining ?? 10000;
+        const uid = k.quota?.userId;
+        if (uid) {
+          if (seenPoolUsers.has(uid)) continue;
+          seenPoolUsers.add(uid);
+        }
+        poolRemaining += rem;
       }
-      poolRemaining += rem;
+      const singleElevenKey = spec.elevenLabsApiKey || d.settings.secret?.('elevenLabsApiKey') || process.env.ELEVENLABS_API_KEY || '';
+      if (!poolKeys.length && !singleElevenKey) {
+        checks.push({ id: 'elevenlabs', label: 'ElevenLabs API', ok: false, detail: 'Түлхүүрийн санд идэвхтэй түлхүүр алга.' });
+        throw new Error('ElevenLabs API түлхүүр бүртгэгдээгүй байна.');
+      }
+      if (poolKeys.length > 0 && poolRemaining < rawScript.length) {
+        warnings.push(`ElevenLabs үлдэгдэл (${poolRemaining.toLocaleString()}) нь скриптийн уртаас (${rawScript.length.toLocaleString()}) бага байж магадгүй.`);
+      }
+      checks.push({
+        id: 'elevenlabs',
+        label: 'ElevenLabs API',
+        ok: true,
+        detail: poolKeys.length > 0
+          ? `${activePoolKeys.length} түлхүүр идэвхтэй (~${poolRemaining.toLocaleString()} кредит)`
+          : 'Нэгдсэн түлхүүр бэлэн'
+      });
     }
-    const singleElevenKey = spec.elevenLabsApiKey || d.settings.secret?.('elevenLabsApiKey') || process.env.ELEVENLABS_API_KEY || '';
-    if (!poolKeys.length && !singleElevenKey) {
-      checks.push({ id: 'elevenlabs', label: 'ElevenLabs API', ok: false, detail: 'Түлхүүрийн санд идэвхтэй түлхүүр алга.' });
-      throw new Error('ElevenLabs API түлхүүр бүртгэгдээгүй байна.');
-    }
-    if (poolKeys.length > 0 && poolRemaining < rawScript.length) {
-      warnings.push(`ElevenLabs үлдэгдэл (${poolRemaining.toLocaleString()}) нь скриптийн уртаас (${rawScript.length.toLocaleString()}) бага байж магадгүй.`);
-    }
-    checks.push({
-      id: 'elevenlabs',
-      label: 'ElevenLabs API',
-      ok: true,
-      detail: poolKeys.length > 0
-        ? `${activePoolKeys.length} түлхүүр идэвхтэй (~${poolRemaining.toLocaleString()} кредит)`
-        : 'Нэгдсэн түлхүүр бэлэн'
-    });
 
     // Whisper model check
     const whisperModel = spec.whisperModel || DEFAULT_WHISPER_MODEL;
@@ -685,13 +691,13 @@ async function executePipelineInternal({ jobId, jobDir, manifest, spec, options 
       emit({
         stepIndex: 1,
         stepKey: 'voice',
-        pct: 5,
-        overallPct: 2,
-        message: '🎙️ 1/5: ElevenLabs дээр Монгол дуу хоолой үүсгэж эхэллээ...'
+        pct: 0,
+        overallPct: 0,
+        message: '🎙️ 1/5: Монгол дуу хоолой үүсгэж эхэллээ...'
       });
 
       let scriptForTts = String(spec.scriptText || '').trim();
-      if (spec.autoTagScript) {
+      if (spec.autoTagScript && !/^(local|vast):/.test(spec.voiceId)) {
         const tagged = core.autoTagMongolianScript(scriptForTts, {
           intensity: spec.tagIntensity === 'dramatic' ? 'dramatic' : 'balanced',
           clearExisting: false
@@ -713,20 +719,19 @@ async function executePipelineInternal({ jobId, jobDir, manifest, spec, options 
         elevenLabsApiKey: spec.elevenLabsApiKey,
         signal
       }, (p) => {
-        const partPct = (p.partIndex && p.totalParts)
-          ? Math.round((p.partIndex / p.totalParts) * 100)
-          : 40;
+        if (p.stage === 'quota-refresh') return;
+        const partPct = p.stage === 'done' ? 100 : p.percent ?? 0;
         emit({
           stepIndex: 1,
           stepKey: 'voice',
           pct: partPct,
           overallPct: Math.round(partPct * 0.25),
-          message: p.message || '🎙️ ElevenLabs дуу уншиж байна...'
+          message: [p.message || 'Монгол дуу уншиж байна…', partPct + '%', p.etaSeconds ? 'ойролцоогоор ' + Math.ceil(p.etaSeconds) + ' сек үлдлээ' : ''].filter(Boolean).join(' · ')
         });
       });
 
       if (!ttsRes?.ok || !ttsRes.audioPath || !fs.existsSync(ttsRes.audioPath)) {
-        throw new Error(ttsRes?.error || 'ElevenLabs дуу хоолой үүсгэж чадсангүй.');
+        throw new Error(ttsRes?.error || 'Монгол дуу хоолой үүсгэж чадсангүй.');
       }
 
       const voiceProbe = await d.ff.probe(ttsRes.audioPath);

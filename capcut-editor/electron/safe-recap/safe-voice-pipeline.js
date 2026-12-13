@@ -141,13 +141,13 @@ async function buildVoiceAndFixedSubtitles({
 
   // Stage 1: Script -> TTS Voice
   let ttsScript = String(scriptText).trim();
-  if (autoTagScript) {
+  if (autoTagScript && !/^(local|vast):/.test(voiceId)) {
     onProgress?.('tts', '✨ Скриптэд эмоци/амьсгааны таг нэмж байна...', 5);
     const tagged = core.autoTagMongolianScript(ttsScript, { intensity: 'balanced', clearExisting: false });
     ttsScript = tagged.text;
   }
 
-  onProgress?.('tts', '🎙️ 1/3: Скриптээс ElevenLabs дуу хоолой үүсгэж байна...', 12);
+  onProgress?.('tts', '🎙️ 1/3: Скриптээс дуу хоолой үүсгэж байна...', 12);
   const ttsRes = await scriptStudio.buildScriptRecap(
     {
       scriptText: ttsScript,
@@ -160,7 +160,11 @@ async function buildVoiceAndFixedSubtitles({
       mode: 'audio_only',
       outDir: voiceOutDir
     },
-    (p) => onProgress?.('tts', p.message || '🎙️ Дуу хоолой үүсгэж байна...', 25)
+    (p) => {
+      if (p.stage === 'quota-refresh') return;
+      const pct = p.stage === 'done' ? 100 : p.percent ?? 0;
+      onProgress?.('tts', (p.message || 'Дуу хоолой үүсгэж байна…') + ' · ' + pct + '%', 12 + Math.floor(pct * 0.4));
+    }
   );
 
   if (!ttsRes?.ok || !ttsRes.audioPath || !fs.existsSync(ttsRes.audioPath)) {

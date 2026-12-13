@@ -108,13 +108,14 @@ async function buildScriptRecap(spec, progress) {
   const cleanScript = scriptText.trim();
 
   // Multi-key pool capacity calculation
-  const poolKeys = settings.getKeyPoolDecrypted();
+  const local = /^(local|vast):/.test(voiceId);
+  const poolKeys = local ? [] : settings.getKeyPoolDecrypted();
   const totalCapacity = poolKeys.reduce((acc, k) => acc + (k.quota?.remaining ?? 10000), 0);
-  if (poolKeys.length === 0 && !spec.elevenLabsApiKey && !settings.secret('elevenLabsApiKey') && !process.env.ELEVENLABS_API_KEY) {
+  if (!local && poolKeys.length === 0 && !spec.elevenLabsApiKey && !settings.secret('elevenLabsApiKey') && !process.env.ELEVENLABS_API_KEY) {
     throw new Error('ElevenLabs API түлхүүр бүртгэгдээгүй байна. "Түлхүүрийн сан" (API Key Pool) дээр дарж түлхүүрээ оруулна уу.');
   }
 
-  if (cleanScript.length > Math.max(120000, totalCapacity * 1.5)) {
+  if (!local && cleanScript.length > Math.max(120000, totalCapacity * 1.5)) {
     throw new Error(`Скрипт хэтэрхий урт байна (${cleanScript.length.toLocaleString()} тэмдэгт). Түлхүүрийн нийт багтаамжаар хувааж оруулна уу.`);
   }
 
@@ -162,7 +163,8 @@ function getDownloadsDir() {
   const targetVoiceId = voiceId || 'TX3LPaxmHKxFdv7VOQHJ';
 
   // Process all chunks concurrently across active API keys in the pool
-  const partResults = await pool.dispatchPoolTTS({
+  let baseline, lastPercent = 0;
+  const partResults = await (local ? tts.PROVIDERS.omnivoice.dispatch : pool.dispatchPoolTTS)({
     chunks: scriptChunks,
     voiceId: targetVoiceId,
     modelId,
@@ -170,10 +172,24 @@ function getDownloadsDir() {
     similarity,
     speed,
     outDir: audioDir,
+    onAudio: isAudioOnly && spec.liveVoiceId && targetVoiceId.startsWith('local:')
+      ? file => progress?.({stage:'live-audio',file,liveVoiceId:spec.liveVoiceId}) : undefined,
     resume: true,
     signal,
     onProgress: (p) => {
+      const count = p.completedCount;
+      const total = p.totalChunks;
+      if (Number.isFinite(count) && total > 0) {
+        baseline ??= { count, start: Date.now() };
+        lastPercent = p.percent ?? Math.min(99.9, Math.floor(1000 * count / total) / 10);
+      }
+      const etaSeconds = local ? p.etaSeconds :
+        baseline && count > baseline.count && count < total
+          ? Math.ceil((Date.now() - baseline.start) / 1000 * (total - count) / (count - baseline.count)) : null;
       progress?.({
+        percent: lastPercent,
+        etaSeconds,
+        audioSeconds: p.audioSeconds,
         stage: 'tts',
         partIndex: p.completedCount,
         totalParts: p.totalChunks || scriptChunks.length,
@@ -182,6 +198,7 @@ function getDownloadsDir() {
       });
     }
   }).finally(async () => {
+    if (local) return;
     progress?.({ stage: 'quota-refresh', message: 'Кредитийн бодит үлдэгдлийг шинэчилж байна...' });
     await pool.refreshAllQuotas().catch(() => {});
   });
@@ -203,13 +220,11 @@ function getDownloadsDir() {
   }
 
   // Concatenate parts into single master audio
-  if (scriptChunks.length > 1) {
-    progress?.({ stage: 'tts', message: `🎙️ ElevenLabs: Нийт ${scriptChunks.length} хэсгийн дууг нэгтгэж байна...` });
-  }
+  progress?.({ stage: 'merge', percent: 100, message: 'Уншиж дууслаа. MP3 файлыг нэгтгэж байна…' });
   await ff.concatAudioFiles(partFiles, audioFile);
 
   // Also make master audio instantly accessible directly in Downloads folder (default mode)
-  if (!outDir) {
+  if (!outDir && !spec.liveVoiceId) {
     try {
       const directDl = path.join(downloadsDir, path.basename(audioFile));
       fs.copyFileSync(audioFile, directDl);

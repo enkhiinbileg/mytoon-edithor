@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import VoiceTraining from './VoiceTraining';
 import { Icon } from '../Icons';
 import { useEditor, getTrackHeight, isMainVideoTrack, getVideoTrackLevel, TRACK_HEIGHT_PRESETS } from '../store';
 import { clipDuration, clipEnd, type Clip, type Track } from '../types';
@@ -1381,12 +1382,13 @@ export default function Timeline({ onRequestExport, onQuickExportSelected }: Tim
             boxShadow: '0 2px 10px rgba(99, 102, 241, 0.35)',
             transition: 'all 0.2s ease'
           }}
-          title="Монгол скрипт текстээс ElevenLabs v4 хоолой үүсгэж, манхва дүрсэнд 1 товшилтоор тааруулах"
+          title="Монгол скрипт текстээс OmniVoice эсвэл ElevenLabs хоолой үүсгэж, манхва дүрсэнд 1 товшилтоор тааруулах"
           onClick={() => window.dispatchEvent(new CustomEvent('open-script-studio'))}
         >
           <span style={{ fontSize: 13 }}>🎙️</span>
           <span>Скрипт Студи</span>
         </button>
+        <VoiceTraining />
 
         <button
           className="btn"

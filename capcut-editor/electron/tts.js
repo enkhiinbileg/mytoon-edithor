@@ -7,7 +7,7 @@ const elevenlabs = require('./tts-elevenlabs');
 const azure = require('./tts-azure');
 
 /** Voice providers, keyed by id. Each exposes listVoices / quota / speak. */
-const PROVIDERS = { elevenlabs, azure };
+const PROVIDERS = { elevenlabs, azure, vast: require('./tts-vast'), omnivoice: require('./tts-omnivoice') };
 
 function provider(id) {
   const p = PROVIDERS[id];

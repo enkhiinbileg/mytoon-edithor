@@ -1,0 +1,37 @@
+diff --git a/omnivoice/models/omnivoice.py b/omnivoice/models/omnivoice.py
+index 63f3e11..74280d0 100644
+--- a/omnivoice/models/omnivoice.py
++++ b/omnivoice/models/omnivoice.py
+@@ -346,2 +346,5 @@ class OmniVoice(PreTrainedModel):
+
++            if os.name == "nt":
++                kwargs.setdefault("use_kernels", False)
++
+             model = super().from_pretrained(resolved_path, *args, **kwargs)
+@@ -364,3 +367,3 @@ class OmniVoice(PreTrainedModel):
+                 model.audio_tokenizer = HiggsAudioV2TokenizerModel.from_pretrained(
+-                    audio_tokenizer_path, device_map=tokenizer_device
++                    audio_tokenizer_path, device_map=tokenizer_device, use_kernels=False
+                 )
+diff --git a/omnivoice/scripts/extract_audio_tokens.py b/omnivoice/scripts/extract_audio_tokens.py
+index 95c1d1b..28b91ad 100644
+--- a/omnivoice/scripts/extract_audio_tokens.py
++++ b/omnivoice/scripts/extract_audio_tokens.py
+@@ -212,3 +212,3 @@ def process_init(rank_queue, tokenizer_path):
+     worker_tokenizer = HiggsAudioV2TokenizerModel.from_pretrained(
+-        tokenizer_path, device_map=worker_device
++        tokenizer_path, device_map=worker_device, use_kernels=False
+     )
+diff --git a/omnivoice/training/trainer.py b/omnivoice/training/trainer.py
+index 9ea53e6..274e9fb 100644
+--- a/omnivoice/training/trainer.py
++++ b/omnivoice/training/trainer.py
+@@ -354,4 +354,6 @@ class OmniTrainer:
+
+-        # Final Save
+-        self.save_checkpoint(self.global_step)
++        # A periodic save at the final step already contains the complete state.
++        # Saving it twice can exhaust disk space and damage the resumable copy.
++        if self.global_step % self.config.save_steps != 0:
++            self.save_checkpoint(self.global_step)
+         train_logger.close()

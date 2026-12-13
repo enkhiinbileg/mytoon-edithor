@@ -1,3 +1,4 @@
+import LocalVoiceOptions from '../components/LocalVoiceOptions';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AutoPipelineBgState,
@@ -1975,6 +1976,7 @@ export default function AutoPipelineModal({
                           onChange={(e) => setVoiceId(e.target.value)}
                           style={{ width: '100%', marginTop: 3, padding: '5px 7px', borderRadius: 6, background: '#0b0f1a', color: '#fff', border: '1px solid rgba(255,255,255,0.12)' }}
                         >
+                          <LocalVoiceOptions />
                           {voices.length ? voices.map((v) => (
                             <option key={v.id} value={v.id}>{v.name}</option>
                           )) : (
@@ -1983,9 +1985,9 @@ export default function AutoPipelineModal({
                         </select>
                       </label>
                       <label style={{ fontSize: 11, color: '#94a3b8' }}>
-                        ElevenLabs загвар
+                        {voiceId.startsWith("vast:") ? "Vast.ai · GPU төлбөртэй" : voiceId.startsWith("local:") ? "OmniVoice · Local" : "ElevenLabs загвар"}
                         <select
-                          value={elevenModelId}
+                          hidden={/^(local|vast):/.test(voiceId)} value={elevenModelId}
                           disabled={running}
                           onChange={(e) => setElevenModelId(e.target.value)}
                           style={{ width: '100%', marginTop: 3, padding: '5px 7px', borderRadius: 6, background: '#0b0f1a', color: '#fff', border: '1px solid rgba(255,255,255,0.12)' }}

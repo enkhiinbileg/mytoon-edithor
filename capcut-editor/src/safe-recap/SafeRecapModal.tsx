@@ -1,3 +1,4 @@
+import LocalVoiceOptions from '../components/LocalVoiceOptions';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useEditor } from '../store';
 import type { SafeRecapBgState, Voice } from '../types';
@@ -1185,8 +1186,7 @@ export default function SafeRecapModal({
 
                 {/* TTS + Whisper + Script-Fix settings */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {voices.length > 0 && (
-                    <div style={{ display: 'flex', gap: 6 }}>
+                  <div style={{ display: 'flex', gap: 6 }}>
                       <select
                         value={selectedVoiceId}
                         onChange={(e) => setSelectedVoiceId(e.target.value)}
@@ -1200,6 +1200,8 @@ export default function SafeRecapModal({
                           fontSize: 11
                         }}
                       >
+                        <LocalVoiceOptions />
+                        {!voices.length && <option value="TX3LPaxmHKxFdv7VOQHJ">ElevenLabs · Liam</option>}
                         {voices.map((v) => (
                           <option key={v.id} value={v.id}>
                             {v.name}
@@ -1207,7 +1209,7 @@ export default function SafeRecapModal({
                         ))}
                       </select>
                       <select
-                        value={ttsModelId}
+                        hidden={/^(local|vast):/.test(selectedVoiceId)} value={ttsModelId}
                         onChange={(e) => setTtsModelId(e.target.value)}
                         style={{
                           width: 112,
@@ -1224,7 +1226,6 @@ export default function SafeRecapModal({
                         <option value="eleven_flash_v2_5">Flash v2.5</option>
                       </select>
                     </div>
-                  )}
 
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <select

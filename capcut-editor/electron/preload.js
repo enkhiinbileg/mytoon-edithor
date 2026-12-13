@@ -48,6 +48,16 @@ contextBridge.exposeInMainWorld('api', {
   copyFile: (source, target) => ipcRenderer.invoke('file:copy', { source, target }),
 
   // --- settings (secrets are write-only: reads return booleans) ---
+  pronunciationPreview: (voice,text,current) => ipcRenderer.invoke('pronunciation:preview',voice,text,current),
+  pronunciationRules: (op,rule) => ipcRenderer.invoke('pronunciation:rules',op,rule),
+  pronunciationAudio: (audio,voice) => ipcRenderer.invoke('pronunciation:audio',audio,voice),
+  trainingStatus: () => ipcRenderer.invoke('training:status'),
+  trainingVoices: () => ipcRenderer.invoke('training:voices'),
+  trainingPick: () => ipcRenderer.invoke('training:pick'),
+  trainingStart: (name, retry) => ipcRenderer.invoke('training:start', name, retry),
+  trainingStop: () => ipcRenderer.invoke('training:stop'),
+  trainingFolder: () => ipcRenderer.invoke('training:folder'),
+  checkVast: () => ipcRenderer.invoke("vast:check"),
   readSettings: () => ipcRenderer.invoke('settings:read'),
   updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
 

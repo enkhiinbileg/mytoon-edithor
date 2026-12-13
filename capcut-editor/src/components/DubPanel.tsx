@@ -217,11 +217,13 @@ export default function DubPanel() {
   );
 
   const provider = providers.find((p) => p.id === providerId);
-  const keyReady = provider ? Boolean(settings?.[provider.keyField]) : false;
+  const keyReady = provider ? !provider.keyField || Boolean(settings?.[provider.keyField]) : false;
 
   // Voices and models come from the account, so a newly released model shows up
   // without a code change. The provider's static list is the offline fallback.
+  const voiceRequest = useRef(0);
   const loadVoices = useCallback(async () => {
+    const request = ++voiceRequest.current;
     const fallback = provider?.models ?? [];
     if (!keyReady) {
       setTtsModels(fallback);
@@ -229,6 +231,7 @@ export default function DubPanel() {
     }
 
     const res = await window.api.listVoices(providerId);
+    if (request !== voiceRequest.current) return;
     if (res.ok) {
       setVoices(res.voices);
       setVoiceListError(null);
@@ -242,10 +245,11 @@ export default function DubPanel() {
     }
 
     const models = await window.api.listTtsModels(providerId);
+    if (request !== voiceRequest.current) return;
     setTtsModels(models.ok && models.models.length ? models.models : fallback);
 
     const q = await window.api.voiceQuota(providerId);
-    setQuota(q.quota);
+    if (request === voiceRequest.current) setQuota(q.quota);
   }, [providerId, keyReady, provider]);
 
   useEffect(() => { loadVoices(); }, [loadVoices]);
@@ -681,7 +685,7 @@ export default function DubPanel() {
           {providers.length > 1 && (
             <>
               <label className="dub-label">Provider</label>
-              <select className="insp-select wide" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
+              <select className="insp-select wide" value={providerId} onChange={(e) => { setVoices([]); setVoiceId(''); setManualVoice(false); setVoiceListError(null); setQuota(null); setProviderId(e.target.value); }}>
                 {providers.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
               </select>
             </>
@@ -705,7 +709,7 @@ export default function DubPanel() {
           <button
             className="btn ghost"
             style={{ alignSelf: 'flex-start', padding: '4px 0', fontSize: 11, color: 'var(--text-dim)' }}
-            onClick={() => (manualVoice ? loadVoices() : setManualVoice(true))}
+            hidden={providerId === "omnivoice" || providerId === "vast"} onClick={() => (manualVoice ? loadVoices() : setManualVoice(true))}
           >
             {manualVoice ? 'Try loading the voice list' : 'Enter a voice ID instead'}
           </button>

@@ -128,9 +128,10 @@ async function runRecapDubPipeline(spec, onProgress, signal) {
   const fps = videoInfo.fps || 30;
 
   // Check ElevenLabs keys
-  const pool = settings.getKeyPoolDecrypted();
+  const local = /^(local|vast):/.test(spec.voiceId);
+  const pool = local ? [] : settings.getKeyPoolDecrypted();
   const singleKey = settings.secret('elevenLabsApiKey') || process.env.ELEVENLABS_API_KEY;
-  if ((!pool || pool.length === 0) && !singleKey) {
+  if (!local && (!pool || pool.length === 0) && !singleKey) {
     throw new Error('ElevenLabs API түлхүүр бүртгэгдээгүй байна. "Түлхүүрийн сан"-д түлхүүр нэмнэ үү.');
   }
 
@@ -212,12 +213,13 @@ async function runRecapDubPipeline(spec, onProgress, signal) {
   }
 
   // --- STAGE 4: ElevenLabs TTS Voiceover Synthesis ---
-  onProgress?.({ stage: 'tts', totalChunks: chunks.length, message: '🎙️ ElevenLabs-аар Монгол хоолойг боловсруулж байна...' });
+  onProgress?.({ stage: 'tts', totalChunks: chunks.length, message: '🎙️ Монгол хоолойг боловсруулж байна...' });
   const ttsTexts = chunks.map((c) => c.mongolianText);
   const voiceId = spec.voiceId || 'TX3LPaxmHKxFdv7VOQHJ'; // Default natural Mongolian voice
   const modelId = spec.modelId || 'eleven_v4';
 
-  const ttsResults = await elevenlabsPool.dispatchPoolTTS({
+  const ttsResults = await (local ? require('./tts-omnivoice').dispatch : elevenlabsPool.dispatchPoolTTS)({
+    signal,
     chunks: ttsTexts,
     voiceId,
     modelId,

@@ -14,6 +14,9 @@ const dub = require('./dub');
 const dubstore = require('./dubstore');
 const fontManager = require('./font-manager');
 
+const training = require('./voice-training');
+require('./pronunciation').register(ipcMain);
+training.register({ipcMain,dialog,shell});
 const MIME = {
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime',
   '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo',
@@ -172,6 +175,12 @@ function createWindow() {
     });
   }
 
+  win.on('close', e => {
+    if (training.running()) {
+      e.preventDefault();
+      dialog.showMessageBoxSync(win, {message:'Сургалт явагдаж байна. Гарахын өмнө «Хоолой сургах» хэсгээс зогсооно уу.'});
+    }
+  });
   win.on('closed', () => { win = null; });
 }
 
@@ -376,6 +385,10 @@ ipcMain.handle('file:copy', async (_e, { source, target }) => {
 
 // Secrets never cross this boundary: the renderer sees booleans, and the main
 // process reads the real values straight from the encrypted store.
+ipcMain.handle('vast:check', async () => {
+  await require('./tts-vast').endpointKey();
+  return true;
+});
 ipcMain.handle('settings:read', () => settings.readPublic());
 ipcMain.handle('settings:update', (_e, patch) => settings.update(patch));
 
@@ -474,7 +487,7 @@ ipcMain.handle('tts:providers', () => tts.describe());
 function voiceCredentials(providerId) {
   const p = tts.provider(providerId);
   return {
-    apiKey: settings.secret(p.keyField),
+    apiKey: p.keyField ? settings.secret(p.keyField) : undefined,
     region: p.needsRegion ? settings.readPublic().azureRegion || '' : undefined
   };
 }
@@ -541,7 +554,7 @@ ipcMain.handle('recap:run', async (_e, spec) => {
     const translationKey = tr.keyField ? settings.secret(tr.keyField) : undefined;
     const voice = voiceCredentials(spec.voice?.providerId || 'elevenlabs');
     if (tr.needsKey && !translationKey) throw new Error('Save the translation API key first.');
-    if (!voice.apiKey && !settings.secret('elevenLabsApiKey') && !process.env.ELEVENLABS_API_KEY) {
+    if (spec.voice?.providerId !== 'omnivoice' && !voice.apiKey && !settings.secret('elevenLabsApiKey') && !process.env.ELEVENLABS_API_KEY) {
       throw new Error('Save the ElevenLabs voice API key in API keys first.');
     }
     const defaultName = spec.source ? path.basename(spec.source, path.extname(spec.source)) + '_mongol.mp4' : 'mongolian-recap.mp4';
